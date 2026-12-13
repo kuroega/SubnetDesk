@@ -319,7 +319,6 @@ def get_features(args):
         features.append('vram')
     if args.flutter:
         features.append('flutter')
-        features.append('software-update')
     if args.unix_file_copy_paste:
         features.append('unix-file-copy-paste')
     if args.drm:
@@ -933,7 +932,7 @@ def build_flutter_dmg(version, features):
     if not skip_cargo:
         # set minimum osx build target, now is 10.14, which is the same as the flutter xcode project
         system2(
-            f'MACOSX_DEPLOYMENT_TARGET=10.15 cargo build --locked --lib --features {features} --release')
+            f'MACOSX_DEPLOYMENT_TARGET=12.3 cargo build --locked --lib --features {features} --release')
     # copy dylib
     system2(
         "cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib")
