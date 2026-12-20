@@ -112,7 +112,12 @@ pub const LOGIN_MSG_PASSWORD_WRONG: &str = "Wrong Password";
 pub const LOGIN_MSG_LAN_CREDENTIALS_WRONG: &str = "Username or password is incorrect";
 const LAN_CREDENTIAL_CONFIG_PREFIX: &str = "lan-credential-";
 const LAN_CREDENTIAL_USERNAME_OPTION: &str = "lan-access-username";
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "ios"
+))]
 const LAN_CREDENTIAL_KEYRING_SERVICE: &str = "com.zibochen.SubnetDesk.LANCredentials";
 pub const LOGIN_MSG_OFFLINE: &str = "Offline";
 pub const LOGIN_SCREEN_WAYLAND: &str = "Wayland login screen is not supported";
@@ -168,7 +173,7 @@ pub(crate) fn load_remembered_lan_credential_for_fingerprint(
             }
         }
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "ios"))]
     {
         let entry = match keyring::Entry::new(LAN_CREDENTIAL_KEYRING_SERVICE, &config_id) {
             Ok(entry) => entry,
@@ -193,10 +198,34 @@ pub(crate) fn load_remembered_lan_credential_for_fingerprint(
         password.zeroize();
         Some((username, password_bytes))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "ios"
+    )))]
     {
         None
     }
+}
+
+/// Fingerprints of the devices whose LAN password is remembered here, sorted.
+#[cfg(target_os = "ios")]
+pub(crate) fn list_remembered_lan_credential_fingerprints() -> Vec<String> {
+    let mut fingerprints: Vec<String> = PeerConfig::get_vec_id_modified_time_path(&None)
+        .into_iter()
+        .filter_map(|(id, _, _)| {
+            let fingerprint = id.strip_prefix(LAN_CREDENTIAL_CONFIG_PREFIX)?;
+            lan_credential_config_id_for_fingerprint(fingerprint)?;
+            PeerConfig::load(&id)
+                .options
+                .contains_key(LAN_CREDENTIAL_USERNAME_OPTION)
+                .then(|| fingerprint.to_ascii_lowercase())
+        })
+        .collect();
+    fingerprints.sort();
+    fingerprints.dedup();
+    fingerprints
 }
 
 pub(crate) fn clear_remembered_lan_credential_for_fingerprint(fingerprint: &str) {
@@ -218,7 +247,7 @@ pub(crate) fn clear_remembered_lan_credential_for_fingerprint(fingerprint: &str)
                 return;
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "ios"))]
         match keyring::Entry::new(LAN_CREDENTIAL_KEYRING_SERVICE, &config_id)
             .and_then(|entry| entry.delete_password())
         {
@@ -1510,7 +1539,7 @@ impl LoginConfigHandler {
                 password,
             )?;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "ios"))]
         {
             let password = std::str::from_utf8(password)
                 .map_err(|_| anyhow!("LAN password is not valid UTF-8"))?;
@@ -1521,7 +1550,12 @@ impl LoginConfigHandler {
                 .set_password(password)
                 .map_err(|err| anyhow!("Failed to save the LAN credential: {err}"))?;
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "ios"
+        )))]
         {
             let _ = password;
             bail!("Remembering LAN passwords is not supported on this platform");

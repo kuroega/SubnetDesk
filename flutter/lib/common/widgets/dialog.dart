@@ -425,7 +425,9 @@ _connectDialog(
   final errPassword = (credentialsRejected
       ? translate('Username or password is incorrect')
       : '').obs;
-  bool rememberPassword = false;
+  // iOS keeps the password in the Keychain, where users expect apps to
+  // remember sign-ins, so offer to remember it by default there.
+  bool rememberPassword = isIOS;
   if (osUsernameController != null) {
     osUsernameController.addListener(() {
       if (errUsername.value.isNotEmpty) {
@@ -569,7 +571,7 @@ _connectDialog(
               ? Offstage()
               : Container(height: 12),
           passwdWidget(),
-          if (lanAccess && (isDesktop || isAndroid))
+          if (lanAccess && (isDesktop || isAndroid || isIOS))
             CheckboxListTile(
               value: rememberPassword,
               onChanged: (value) =>

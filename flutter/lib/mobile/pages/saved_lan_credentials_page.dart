@@ -1,17 +1,42 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../common.dart';
 import '../../common/widgets/subnet_ui.dart';
+import '../../models/platform_model.dart';
 
-class AndroidLanCredentials {
+abstract class LanCredentialStore {
+  Future<List<String>> list();
+  Future<void> delete(String fingerprint);
+}
+
+class AndroidLanCredentials implements LanCredentialStore {
   static const channel = MethodChannel(
     'com.zibochen.subnetdesk/lan_credentials',
   );
 
+  @override
   Future<List<String>> list() async =>
       await channel.invokeListMethod<String>('list') ?? const [];
 
+  @override
   Future<void> delete(String fingerprint) =>
       channel.invokeMethod<void>('delete', {'fingerprint': fingerprint});
+}
+
+/// iOS keeps the passwords in the Keychain, managed by the Rust core.
+class IosLanCredentials implements LanCredentialStore {
+  @override
+  Future<List<String>> list() async {
+    final json = await bind.mainGetCommon(key: 'remembered-lan-credentials');
+    if (json.isEmpty) throw StateError('Cannot list saved credentials');
+    return List<String>.from(jsonDecode(json) as List);
+  }
+
+  @override
+  Future<void> delete(String fingerprint) =>
+      bind.mainSetCommon(key: 'forget-lan-credential', value: fingerprint);
 }
 
 class SavedLanCredentialsPage extends StatefulWidget {
@@ -25,7 +50,9 @@ class SavedLanCredentialsPage extends StatefulWidget {
 }
 
 class _SavedLanCredentialsPageState extends State<SavedLanCredentialsPage> {
-  final _store = AndroidLanCredentials();
+  final LanCredentialStore _store = isIOS
+      ? IosLanCredentials()
+      : AndroidLanCredentials();
   late Future<List<String>> _entries = _store.list();
   bool _deleting = false;
 
@@ -91,74 +118,82 @@ class _SavedLanCredentialsPageState extends State<SavedLanCredentialsPage> {
     appBar: AppBar(
       title: Text(subnetText(context, '已保存的 LAN 凭据', 'Saved LAN credentials')),
     ),
-    body: Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(
-            subnetText(
-              context,
-              '凭据仅在此设备加密保存，并绑定到被控设备指纹。修改密码时，请先删除凭据，再重新连接并保存。',
-              'Credentials are encrypted on this device and bound to the remote device fingerprint. To change a password, forget the credential, then reconnect and save it again.',
+    // Keep the content clear of side insets (e.g. iPhone Duo's outer-screen
+    // camera strip).
+    body: SafeArea(
+      top: false,
+      bottom: false,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              subnetText(
+                context,
+                '凭据仅在此设备加密保存，并绑定到被控设备指纹。修改密码时，请先删除凭据，再重新连接并保存。',
+                'Credentials are encrypted on this device and bound to the remote device fingerprint. To change a password, forget the credential, then reconnect and save it again.',
+              ),
             ),
           ),
-        ),
-        Expanded(
-          child: FutureBuilder<List<String>>(
-            future: _entries,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (snapshot.hasError) {
-                return Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        subnetText(
-                          context,
-                          '无法读取已保存的凭据。',
-                          'Could not load saved credentials.',
+          Expanded(
+            child: FutureBuilder<List<String>>(
+              future: _entries,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          subnetText(
+                            context,
+                            '无法读取已保存的凭据。',
+                            'Could not load saved credentials.',
+                          ),
                         ),
-                      ),
-                      TextButton(
-                        onPressed: _reload,
-                        child: Text(subnetText(context, '重试', 'Retry')),
-                      ),
-                    ],
+                        TextButton(
+                          onPressed: _reload,
+                          child: Text(subnetText(context, '重试', 'Retry')),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+                final entries = snapshot.data ?? const [];
+                if (entries.isEmpty) {
+                  return Center(
+                    child: Text(
+                      subnetText(context, '没有已保存的凭据', 'No saved credentials'),
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  itemCount: entries.length,
+                  itemBuilder: (context, index) => ListTile(
+                    leading: const Icon(Icons.fingerprint),
+                    title: Text(
+                      widget.deviceNames[entries[index]] ?? entries[index],
+                    ),
+                    subtitle: widget.deviceNames.containsKey(entries[index])
+                        ? Text(entries[index])
+                        : null,
+                    trailing: IconButton(
+                      tooltip: subnetText(context, '删除', 'Delete'),
+                      onPressed: _deleting
+                          ? null
+                          : () => _delete(entries[index]),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
                   ),
                 );
-              }
-              final entries = snapshot.data ?? const [];
-              if (entries.isEmpty) {
-                return Center(
-                  child: Text(
-                    subnetText(context, '没有已保存的凭据', 'No saved credentials'),
-                  ),
-                );
-              }
-              return ListView.builder(
-                itemCount: entries.length,
-                itemBuilder: (context, index) => ListTile(
-                  leading: const Icon(Icons.fingerprint),
-                  title: Text(
-                    widget.deviceNames[entries[index]] ?? entries[index],
-                  ),
-                  subtitle: widget.deviceNames.containsKey(entries[index])
-                      ? Text(entries[index])
-                      : null,
-                  trailing: IconButton(
-                    tooltip: subnetText(context, '删除', 'Delete'),
-                    onPressed: _deleting ? null : () => _delete(entries[index]),
-                    icon: const Icon(Icons.delete_outline),
-                  ),
-                ),
-              );
-            },
+              },
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
   );
 }

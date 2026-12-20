@@ -91,7 +91,7 @@ class _SettingsState extends State<SettingsPage> {
                 leading: const Icon(Icons.router_outlined),
                 onPressed: (context) => showLanProxySettings(context),
               ),
-            if (isAndroid && !bind.isIncomingOnly())
+            if ((isAndroid || isIOS) && !bind.isIncomingOnly())
               SettingsTile(
                 title: Text(subnetText(context, '已保存的 LAN 凭据', 'Saved LAN credentials')),
                 leading: const Icon(Icons.password),

@@ -2903,6 +2903,13 @@ pub fn main_get_common(key: String) -> String {
         };
         #[cfg(not(target_os = "linux"))]
         return String::new();
+    } else if key == "remembered-lan-credentials" {
+        // Android lists its own store over a method channel instead.
+        #[cfg(target_os = "ios")]
+        return serde_json::to_string(&crate::client::list_remembered_lan_credential_fingerprints())
+            .unwrap_or_default();
+        #[cfg(not(target_os = "ios"))]
+        return String::new();
     } else if key == "wayland-monitor-modes" {
         #[cfg(target_os = "linux")]
         if !is_x11() {
@@ -2921,6 +2928,11 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
 }
 
 pub fn main_set_common(_key: String, _value: String) {
+    #[cfg(target_os = "ios")]
+    if _key == "forget-lan-credential" {
+        crate::client::clear_remembered_lan_credential_for_fingerprint(&_value);
+        return;
+    }
     #[cfg(target_os = "linux")]
     if _key == "clear-gnome-shortcuts-inhibitor-permission" {
         std::thread::spawn(move || {
