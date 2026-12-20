@@ -72,126 +72,146 @@ class _SettingsState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
-    return SettingsList(
-      sections: [
-        SettingsSection(
-          title: const Text('LAN'),
-          tiles: [
-            SettingsTile(
-              title: Text(translate('Network')),
-              description: Text(
-                '${translate('Username')} · ${translate('Local Address')} · ${translate('Port')}',
-              ),
-              leading: const Icon(Icons.lan),
-              onPressed: (context) => showLanSettingsDialog(context),
-            ),
-            if (!isWeb && !bind.isIncomingOnly())
+    // settings_ui pads its ListView itself, which drops the side safe-area
+    // insets (e.g. iPhone Duo's outer-screen camera strip); apply them here.
+    return SafeArea(
+      top: false,
+      bottom: false,
+      child: SettingsList(
+        sections: [
+          SettingsSection(
+            title: const Text('LAN'),
+            tiles: [
               SettingsTile(
-                title: Text(translate('Socks5 Proxy')),
-                leading: const Icon(Icons.router_outlined),
-                onPressed: (context) => showLanProxySettings(context),
+                title: Text(translate('Network')),
+                description: Text(
+                  '${translate('Username')} · ${translate('Local Address')} · ${translate('Port')}',
+                ),
+                leading: const Icon(Icons.lan),
+                onPressed: (context) => showLanSettingsDialog(context),
               ),
-            if ((isAndroid || isIOS) && !bind.isIncomingOnly())
+              if (!isWeb && !bind.isIncomingOnly())
+                SettingsTile(
+                  title: Text(translate('Socks5 Proxy')),
+                  leading: const Icon(Icons.router_outlined),
+                  onPressed: (context) => showLanProxySettings(context),
+                ),
+              if ((isAndroid || isIOS) && !bind.isIncomingOnly())
+                SettingsTile(
+                  title: Text(subnetText(context, '已保存的 LAN 凭据', 'Saved LAN credentials')),
+                  leading: const Icon(Icons.password),
+                  onPressed: (context) => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => SavedLanCredentialsPage(
+                      deviceNames: {
+                        for (final peer in [
+                          ...gFFI.lanPeersModel.peers,
+                          ...gFFI.recentPeersModel.peers,
+                          ...gFFI.favoritePeersModel.peers,
+                        ])
+                          if (peer.fingerprint.isNotEmpty)
+                            peer.fingerprint.toLowerCase():
+                                peer.alias.isNotEmpty
+                                    ? '${peer.alias} · ${peer.id}'
+                                    : peer.hostname.isNotEmpty
+                                        ? '${peer.hostname} · ${peer.id}'
+                                        : peer.id,
+                      },
+                    )),
+                  ),
+                ),
+            ],
+          ),
+          SettingsSection(
+            title: Text(translate('Settings')),
+            tiles: [
               SettingsTile(
-                title: Text(subnetText(context, '已保存的 LAN 凭据', 'Saved LAN credentials')),
-                leading: const Icon(Icons.password),
-                onPressed: (context) => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => SavedLanCredentialsPage(
-                    deviceNames: {
-                      for (final peer in [
-                        ...gFFI.lanPeersModel.peers,
-                        ...gFFI.recentPeersModel.peers,
-                        ...gFFI.favoritePeersModel.peers,
-                      ])
-                        if (peer.fingerprint.isNotEmpty)
-                          peer.fingerprint.toLowerCase():
-                              peer.alias.isNotEmpty
-                                  ? '${peer.alias} · ${peer.id}'
-                                  : peer.hostname.isNotEmpty
-                                      ? '${peer.hostname} · ${peer.id}'
-                                      : peer.id,
-                    },
-                  )),
-                ),
+                title: Text(translate('Language')),
+                leading: const Icon(Icons.translate),
+                onPressed: (context) => showLanguageSettings(gFFI.dialogManager),
               ),
-          ],
-        ),
-        SettingsSection(
-          title: Text(translate('Settings')),
-          tiles: [
-            SettingsTile(
-              title: Text(translate('Language')),
-              leading: const Icon(Icons.translate),
-              onPressed: (context) => showLanguageSettings(gFFI.dialogManager),
-            ),
-            SettingsTile(
-              title: Text(
-                translate(
-                  Theme.of(context).brightness == Brightness.light
-                      ? 'Light Theme'
-                      : 'Dark Theme',
-                ),
-              ),
-              leading: Icon(
-                Theme.of(context).brightness == Brightness.light
-                    ? Icons.dark_mode
-                    : Icons.light_mode,
-              ),
-              onPressed: (context) => showThemeSettings(gFFI.dialogManager),
-            ),
-            if (!bind.isIncomingOnly())
-              SettingsTile.switchTile(
+              SettingsTile(
                 title: Text(
-                  translate('keep-awake-during-outgoing-sessions-label'),
+                  translate(
+                    Theme.of(context).brightness == Brightness.light
+                        ? 'Light Theme'
+                        : 'Dark Theme',
+                  ),
                 ),
-                initialValue: _preventSleepWhileConnected,
+                leading: Icon(
+                  Theme.of(context).brightness == Brightness.light
+                      ? Icons.dark_mode
+                      : Icons.light_mode,
+                ),
+                onPressed: (context) => showThemeSettings(gFFI.dialogManager),
+              ),
+              if (!bind.isIncomingOnly())
+                SettingsTile.switchTile(
+                  title: Text(
+                    translate('keep-awake-during-outgoing-sessions-label'),
+                  ),
+                  initialValue: _preventSleepWhileConnected,
+                  onToggle: (value) async {
+                    await mainSetLocalBoolOption(
+                      kOptionKeepAwakeDuringOutgoingSessions,
+                      value,
+                    );
+                    if (mounted) {
+                      setState(() => _preventSleepWhileConnected = value);
+                    }
+                  },
+                ),
+              SettingsTile.switchTile(
+                title: Text(translate('Show terminal extra keys')),
+                initialValue: _showTerminalExtraKeys,
                 onToggle: (value) async {
                   await mainSetLocalBoolOption(
-                    kOptionKeepAwakeDuringOutgoingSessions,
+                    kOptionEnableShowTerminalExtraKeys,
                     value,
                   );
                   if (mounted) {
-                    setState(() => _preventSleepWhileConnected = value);
+                    setState(() => _showTerminalExtraKeys = value);
                   }
                 },
               ),
-            SettingsTile.switchTile(
-              title: Text(translate('Show terminal extra keys')),
-              initialValue: _showTerminalExtraKeys,
-              onToggle: (value) async {
-                await mainSetLocalBoolOption(
-                  kOptionEnableShowTerminalExtraKeys,
-                  value,
-                );
-                if (mounted) {
-                  setState(() => _showTerminalExtraKeys = value);
-                }
-              },
-            ),
-          ],
-        ),
-        if (!bind.isIncomingOnly()) defaultDisplaySection(),
-        SettingsSection(
-          title: Text(translate('About')),
-          tiles: [
-            SettingsTile(
-              title: Text('${translate('Version')}: $version'),
-              leading: const Icon(Icons.info),
-            ),
-            SettingsTile(
-              title: Text(translate('Build Date')),
-              value: Text(_buildDate),
-              leading: const Icon(Icons.query_builder),
-            ),
-            SettingsTile(
-              title: Text(translate('Fingerprint')),
-              value: SelectableText(_fingerprint),
-              leading: const Icon(Icons.fingerprint),
-            ),
-          ],
-        ),
-      ],
+            ],
+          ),
+          if (!bind.isIncomingOnly()) defaultDisplaySection(),
+          SettingsSection(
+            title: Text(translate('About')),
+            tiles: [
+              SettingsTile(
+                title: Text('${translate('Version')}: $version'),
+                leading: const Icon(Icons.info),
+              ),
+              SettingsTile(
+                title: Text(translate('Build Date')),
+                value: Text(_buildDate),
+                leading: const Icon(Icons.query_builder),
+              ),
+              SettingsTile(
+                // The fingerprint goes under the title so it can wrap: as a
+                // trailing value it cannot, and overflows narrow screens.
+                title: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(translate('Fingerprint')),
+                    const SizedBox(height: 4),
+                    SelectableText(
+                      _fingerprint,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: Theme.of(context).hintColor,
+                      ),
+                    ),
+                  ],
+                ),
+                leading: const Icon(Icons.fingerprint),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -248,66 +268,70 @@ class _MobileDisplaySettingsPageState
             maxLines: 1, overflow: TextOverflow.ellipsis),
         centerTitle: true,
       ),
-      body: SettingsList(sections: [
-        SettingsSection(tiles: [
-          _getPopupDialogRadioEntry(
-            title: 'Default View Style',
-            list: [
-              _RadioEntry('Scale original', kRemoteViewStyleOriginal),
-              _RadioEntry('Scale adaptive', kRemoteViewStyleAdaptive),
-            ],
-            getter: () =>
-                bind.mainGetUserDefaultOption(key: kOptionViewStyle),
-            asyncSetter: isOptionFixed(kOptionViewStyle)
-                ? null
-                : (value) => bind.mainSetUserDefaultOption(
-                    key: kOptionViewStyle, value: value),
-          ),
-          _getPopupDialogRadioEntry(
-            title: 'Default Image Quality',
-            list: [
-              _RadioEntry('Good image quality', kRemoteImageQualityBest),
-              _RadioEntry('Balanced', kRemoteImageQualityBalanced),
-              _RadioEntry('Optimize reaction time', kRemoteImageQualityLow),
-              _RadioEntry('Custom', kRemoteImageQualityCustom),
-            ],
-            getter: () {
-              final value =
-                  bind.mainGetUserDefaultOption(key: kOptionImageQuality);
-              showCustomImageQuality.value =
-                  value == kRemoteImageQualityCustom;
-              return value;
-            },
-            asyncSetter: isOptionFixed(kOptionImageQuality)
-                ? null
-                : (value) async {
-                    await bind.mainSetUserDefaultOption(
-                        key: kOptionImageQuality, value: value);
-                    showCustomImageQuality.value =
-                        value == kRemoteImageQualityCustom;
-                  },
-            tail: customImageQualitySetting(),
-            showTail: showCustomImageQuality,
-            notCloseValue: kRemoteImageQualityCustom,
-          ),
-          _getPopupDialogRadioEntry(
-            title: 'Default Codec',
-            list: codecList,
-            getter: () =>
-                bind.mainGetUserDefaultOption(key: kOptionCodecPreference),
-            asyncSetter: isOptionFixed(kOptionCodecPreference)
-                ? null
-                : (value) => bind.mainSetUserDefaultOption(
-                    key: kOptionCodecPreference, value: value),
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: SettingsList(sections: [
+          SettingsSection(tiles: [
+            _getPopupDialogRadioEntry(
+              title: 'Default View Style',
+              list: [
+                _RadioEntry('Scale original', kRemoteViewStyleOriginal),
+                _RadioEntry('Scale adaptive', kRemoteViewStyleAdaptive),
+              ],
+              getter: () =>
+                  bind.mainGetUserDefaultOption(key: kOptionViewStyle),
+              asyncSetter: isOptionFixed(kOptionViewStyle)
+                  ? null
+                  : (value) => bind.mainSetUserDefaultOption(
+                      key: kOptionViewStyle, value: value),
+            ),
+            _getPopupDialogRadioEntry(
+              title: 'Default Image Quality',
+              list: [
+                _RadioEntry('Good image quality', kRemoteImageQualityBest),
+                _RadioEntry('Balanced', kRemoteImageQualityBalanced),
+                _RadioEntry('Optimize reaction time', kRemoteImageQualityLow),
+                _RadioEntry('Custom', kRemoteImageQualityCustom),
+              ],
+              getter: () {
+                final value =
+                    bind.mainGetUserDefaultOption(key: kOptionImageQuality);
+                showCustomImageQuality.value =
+                    value == kRemoteImageQualityCustom;
+                return value;
+              },
+              asyncSetter: isOptionFixed(kOptionImageQuality)
+                  ? null
+                  : (value) async {
+                      await bind.mainSetUserDefaultOption(
+                          key: kOptionImageQuality, value: value);
+                      showCustomImageQuality.value =
+                          value == kRemoteImageQualityCustom;
+                    },
+              tail: customImageQualitySetting(),
+              showTail: showCustomImageQuality,
+              notCloseValue: kRemoteImageQualityCustom,
+            ),
+            _getPopupDialogRadioEntry(
+              title: 'Default Codec',
+              list: codecList,
+              getter: () =>
+                  bind.mainGetUserDefaultOption(key: kOptionCodecPreference),
+              asyncSetter: isOptionFixed(kOptionCodecPreference)
+                  ? null
+                  : (value) => bind.mainSetUserDefaultOption(
+                      key: kOptionCodecPreference, value: value),
+            ),
+          ]),
+          SettingsSection(
+            title: Text(translate('Other Default Options')),
+            tiles: otherDefaultSettings()
+                .map((entry) => _buildBooleanSetting(entry.$1, entry.$2))
+                .toList(),
           ),
         ]),
-        SettingsSection(
-          title: Text(translate('Other Default Options')),
-          tiles: otherDefaultSettings()
-              .map((entry) => _buildBooleanSetting(entry.$1, entry.$2))
-              .toList(),
-        ),
-      ]),
+      ),
     );
   }
 
