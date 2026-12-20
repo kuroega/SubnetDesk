@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the shared Flutter UI with RustDesk's custom Win7 x64 engine."""
+"""Build the unified Windows x64 runtime with the custom Win7-compatible engine."""
 import argparse
 import hashlib
 import json
@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import re
+import tempfile
 import zipfile
 
 import audit_win7_pe
@@ -20,6 +21,7 @@ import win7_virtual_display
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLCHAIN = "nightly-2025-08-01"  # Rust 1.90.0 nightly; rust-src is required.
+NATIVE_FEATURES = "flutter,software-update,hwcodec,vram"
 TARGETS = {"x64": "x86_64-win7-windows-msvc", "x86": "i686-win7-windows-msvc"}
 
 
@@ -33,6 +35,24 @@ def load_module(name, path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def sign_files(paths):
+    """Use the release workflow's configured signer, keeping unrelated files intact."""
+    base_url = os.environ.get("SIGN_BASE_URL", "-2")
+    if base_url == "-2":
+        return
+    env = os.environ.copy()
+    env["BASE_URL"] = base_url
+    env["SECRET_KEY"] = env["SIGN_SECRET_KEY"]
+    with tempfile.TemporaryDirectory(prefix="subnetdesk-sign-") as temporary:
+        directory = Path(temporary)
+        for path in paths:
+            shutil.copy2(path, directory / path.name)
+        subprocess.run([sys.executable, str(ROOT / "res/job.py"), "sign_files", str(directory)],
+                       cwd=ROOT, env=env, check=True)
+        for path in paths:
+            shutil.copy2(directory / path.name, path)
 
 
 def win7_import_library_paths(arch, cargo_home, lock_file=ROOT / "Cargo.lock"):
@@ -71,7 +91,7 @@ def main():
     parser.add_argument("--flutter-sdk", type=Path)
     parser.add_argument("--print-commands", action="store_true")
     args = parser.parse_args()
-    command = cargo_command(args.arch, "-p", "rustdesk", "--features", "flutter,software-update", "--lib")
+    command = cargo_command(args.arch, "-p", "rustdesk", "--features", NATIVE_FEATURES, "--lib")
     if args.print_commands:
         print(subprocess.list2cmdline(command))
         print("flutter build windows --release --no-pub (RustDesk custom engine "
@@ -137,6 +157,8 @@ def main():
         raise RuntimeError("The compiled runtime does not contain the pinned RustDesk Win7 engine")
     host = runtime / "rustdesk.exe"
     host.rename(runtime / "SubnetDesk.exe")
+    sign_files([runtime / name for name in (
+        "SubnetDesk.exe", "SubnetDeskLauncher.exe", "librustdesk.dll")])
     shutil.copy2(ROOT / "LICENCE", runtime / "SubnetDesk-LICENSE.txt")
     shutil.copy2(sdk / "LICENSE", runtime / "Flutter-LICENSE.txt")
     win7_virtual_display.stage(runtime, engine_archive.parent / "usbmmidd_v2.zip")
@@ -150,6 +172,8 @@ def main():
     provenance = {
         "ui": "shared Flutter UI", "sciter": False, "minimum_os": "Windows 7 SP1 x64",
         "rust_target": TARGETS[args.arch], "rust_toolchain": TOOLCHAIN,
+        "native_features": NATIVE_FEATURES.split(","),
+        "codec_selection": "runtime hardware probe with software fallback",
         "ui_source_sha256": ui_metadata["source_sha256"],
         "engine": prepare_win7_flutter.ENGINE, "engine_dll_sha256": expected,
         "virtual_display_driver": {
