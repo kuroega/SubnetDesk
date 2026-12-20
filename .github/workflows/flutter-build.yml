@@ -12,6 +12,9 @@ on:
       build-mobile:
         type: boolean
         default: true
+      drag-out-experiment:
+        type: boolean
+        default: false
       upload-tag:
         type: string
         default: "nightly"
@@ -60,6 +63,7 @@ jobs:
     uses: ./.github/workflows/bridge.yml
 
   build-for-windows-unified-x64:
+    if: ${{ !inputs.drag-out-experiment }}
     needs: generate-bridge
     uses: ./.github/workflows/windows-win7-flutter.yml
     secrets: inherit
@@ -109,6 +113,10 @@ jobs:
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
+    env:
+      SUBNETDESK_EXPERIMENTAL_DRAG_OUT: ${{ inputs.drag-out-experiment && '1' || '0' }}
+      RUST_VERSION: ${{ inputs.drag-out-experiment && '1.97.1' || '1.82' }}
+      FLUTTER_VERSION: ${{ inputs.drag-out-experiment && '3.44.6' || '3.44.1' }}
     strategy:
       fail-fast: false
       matrix:
@@ -151,14 +159,22 @@ jobs:
 
       - name: Install flutter
         id: flutter
-        # subosito only ships an x64 Windows SDK (Flutter's release manifest lists x64 only),
-        # so it installs x64 on both arches. The arm64 runner re-bootstraps Dart to arm64 in
-        # the next step.
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225  # v2.12.0; https://github.com/subosito/flutter-action/issues/277
-        with:
-          channel: "stable"
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
+        # The stable Windows SDK archive includes x64 Dart. The arm64 job replaces it below.
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'subnetdesk-flutter-windows.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'subnetdesk-flutter-sdk'
+          curl.exe --fail --location --retry 5 --output $archive "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$($env:FLUTTER_VERSION)-stable.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK download failed' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed' }
+          Remove-Item -LiteralPath $archive
+          $flutterRoot = Join-Path $root 'flutter'
+          if (!(Test-Path "$flutterRoot\bin\flutter.bat" -PathType Leaf)) { throw 'Missing flutter.bat' }
+          "CACHE-PATH=$flutterRoot" >> $env:GITHUB_OUTPUT
+          "FLUTTER_ROOT=$flutterRoot" >> $env:GITHUB_ENV
+          "$flutterRoot\bin" >> $env:GITHUB_PATH
 
       - name: Force arm64 Dart SDK + engine
         # The x64 SDK subosito installs bundles an x64 Dart with a matching engine-dart-sdk.stamp,
@@ -191,6 +207,9 @@ jobs:
             Write-Error "Expected windows-arm64-release engine artifacts but they are missing (wrong-arch SDK)."
             exit 1
           }
+
+      - name: Verify Flutter SDK
+        run: flutter --version
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
@@ -522,6 +541,10 @@ jobs:
     name: ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     needs: [generate-bridge]
+    env:
+      SUBNETDESK_EXPERIMENTAL_DRAG_OUT: ${{ inputs.drag-out-experiment && '1' || '0' }}
+      MAC_RUST_VERSION: ${{ inputs.drag-out-experiment && '1.97.1' || '1.82' }}
+      FLUTTER_VERSION: ${{ inputs.drag-out-experiment && '3.44.6' || '3.44.1' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1310,6 +1333,7 @@ jobs:
             ${{steps.sign-rustdesk.outputs.signedReleaseFile}}
 
   build-rustdesk-linux:
+    if: ${{ !inputs.drag-out-experiment }}
     needs: [generate-bridge]
     name: Build SubnetDesk linux ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.on }}
@@ -1648,6 +1672,7 @@ jobs:
   # old for it. A separate job rather than a matrix entry of build-rustdesk-linux: appimage and
   # flatpak need that job, and a failure here must not skip them.
   build-rustdesk-linux-drm:
+    if: ${{ !inputs.drag-out-experiment }}
     needs: [generate-bridge]
     name: build subnetdesk linux drm x86_64
     runs-on: ubuntu-22.04
