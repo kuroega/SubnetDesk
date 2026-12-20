@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/duo_laptop.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
@@ -74,6 +75,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
 
+  // iPhone Duo laptop posture: the remote screen above the fold, the deck below.
+  final _duoPosture = DuoLaptopPosture();
+  // The fold's distance from the top while in laptop posture, else null.
+  double? _laptopSplit;
+  // The canvas size last given to the canvas model for laptop posture.
+  Size? _duoCanvasSize;
+  bool get _isDuoLaptop => _laptopSplit != null;
+
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
 
@@ -118,6 +127,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           isKeyboardVisible: keyboardVisibilityController.isVisible);
     });
     WidgetsBinding.instance.addObserver(this);
+    _duoPosture.fold.addListener(_onDuoFoldChanged);
+    _duoPosture.start();
 
     inputModel.keyboardInputAllowed = true;
 
@@ -137,6 +148,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     WidgetsBinding.instance.removeObserver(this);
+    _duoPosture.fold.removeListener(_onDuoFoldChanged);
+    _duoPosture.dispose();
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
     // after several awaits (canvas save, image update, the `enable_soft_keyboard`
     // platform call), so if the app is backgrounded while this page is disposing,
@@ -427,6 +440,59 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  void _onDuoFoldChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// Confine the canvas to the area above the fold in laptop posture
+  /// ([split] is the fold's distance from the top), or free it with null.
+  void _syncDuoLaptopCanvas(double? split, Size size, EdgeInsets padding) {
+    final canvasSize = split == null
+        ? null
+        : Size(
+            (size.width - padding.left - padding.right).clamp(0.0, size.width),
+            (split - padding.top).clamp(0.0, split));
+    if (canvasSize == _duoCanvasSize) return;
+    final entering = _duoCanvasSize == null;
+    _duoCanvasSize = canvasSize;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _duoCanvasSize != canvasSize) return;
+      if (entering) {
+        // The key help tools are not shown above the fold; forget their area.
+        gFFI.cursorModel.keyHelpToolsVisibilityChanged(null, false);
+      }
+      gFFI.canvasModel.setMobileViewportOverride(canvasSize);
+      gFFI.canvasModel.updateViewStyle();
+    });
+  }
+
+  void _toggleLaptopKeyboard() {
+    if (keyboardVisibilityController.isVisible && _showEdit) {
+      setState(() => _showEdit = false);
+      gFFI.invokeMethod("enable_soft_keyboard", false);
+      _mobileFocusNode.unfocus();
+      _physicalFocusNode.requestFocus();
+    } else {
+      openKeyboard();
+    }
+  }
+
+  Widget _buildLaptopDeck(bool keyboardIsVisible) => DuoLaptopDeck(
+        ffi: gFFI,
+        keyboardVisible: keyboardIsVisible,
+        onClose: () => clientClose(sessionId, gFFI),
+        onDisplayOptions: () {
+          setState(() => _showEdit = false);
+          showOptions(context, widget.id, gFFI.dialogManager);
+        },
+        onToggleKeyboard: _toggleLaptopKeyboard,
+        onChat: () => onPressedTextChat(widget.id),
+        onMore: () {
+          setState(() => _showEdit = false);
+          showActions(widget.id);
+        },
+      );
+
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
       : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
@@ -437,7 +503,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    final windowSize = MediaQuery.sizeOf(context);
+    final windowPadding = MediaQuery.paddingOf(context);
+    _laptopSplit = isWebDesktop ? null : _duoPosture.splitFor(windowSize);
+    _syncDuoLaptopCanvas(_laptopSplit, windowSize, windowPadding);
+    final laptopSplit = _laptopSplit;
+    final showActionButton = laptopSplit == null &&
+        (!_showBar || keyboardIsVisible || _showGestureHelp);
 
     return WillPopScope(
       onWillPop: () async {
@@ -445,6 +517,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         return false;
       },
       child: Scaffold(
+          // In laptop posture the soft keyboard covers only the deck.
+          resizeToAvoidBottomInset: laptopSplit == null,
           // workaround for https://github.com/rustdesk/rustdesk/issues/3131
           floatingActionButtonLocation: keyboardIsVisible
               ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
@@ -484,13 +558,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           gFFI.ffiModel.tryShowAndroidActionsOverlay();
                           return Offstage();
                         }(),
-                  _bottomWidget(),
+                  _isDuoLaptop ? Offstage() : _bottomWidget(),
                   gFFI.ffiModel.pi.isSet.isFalse
                       ? emptyOverlay(MyTheme.canvasColor)
                       : Offstage(),
                 ],
               )),
-          body: Obx(
+          body: _withDuoLaptopDeck(laptopSplit, keyboardIsVisible, Obx(
             () => getRawPointerAndKeyBody(Overlay(
               initialEntries: [
                 OverlayEntry(builder: (context) {
@@ -524,7 +598,44 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 })
               ],
             )),
-          )),
+          ))),
+    );
+  }
+
+  /// In laptop posture, keep [canvas] above the fold, [split] from the top,
+  /// and put the deck below it.
+  Widget _withDuoLaptopDeck(
+      double? split, bool keyboardIsVisible, Widget canvas) {
+    return Stack(
+      children: [
+        Positioned(
+          left: 0,
+          top: 0,
+          right: 0,
+          bottom: split == null ? 0 : null,
+          height: split,
+          child: Builder(builder: (context) {
+            final data = MediaQuery.of(context);
+            return MediaQuery(
+              // Above the fold, the bottom insets belong to the deck.
+              data: split == null
+                  ? data
+                  : data
+                      .removePadding(removeBottom: true)
+                      .removeViewInsets(removeBottom: true),
+              child: canvas,
+            );
+          }),
+        ),
+        if (split != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: split,
+            bottom: 0,
+            child: _buildLaptopDeck(keyboardIsVisible),
+          ),
+      ],
     );
   }
 
@@ -660,9 +771,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               right: 10,
               child: QualityMonitor(gFFI.qualityMonitorModel),
             ),
-            KeyHelpTools(
-                keyboardIsVisible: keyboardIsVisible,
-                showGestureHelp: _showGestureHelp),
+            if (!_isDuoLaptop)
+              KeyHelpTools(
+                  keyboardIsVisible: keyboardIsVisible,
+                  showGestureHelp: _showGestureHelp),
             SizedBox(
               width: 0,
               height: 0,
@@ -697,6 +809,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           if (showCursorPaint) {
             paints.add(CursorPaint(widget.id));
           }
+          // In laptop posture the deck below the fold has the touchpad.
+          if (_isDuoLaptop) return paints;
           if (gFFI.ffiModel.touchMode) {
             paints.add(FloatingMouse(
               ffi: gFFI,

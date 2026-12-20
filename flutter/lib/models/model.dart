@@ -2667,6 +2667,10 @@ class CanvasModel with ChangeNotifier {
   // after showing the soft keyboard.
   bool isMobileCanvasChanged = false;
 
+  // Mobile only. The canvas size while the remote image is confined to part of
+  // the window, e.g. above the fold of an iPhone Duo in laptop posture.
+  Size? _mobileViewportOverride;
+
   final ScrollController _horizontal = ScrollController();
   final ScrollController _vertical = ScrollController();
 
@@ -2719,6 +2723,10 @@ class CanvasModel with ChangeNotifier {
       isDesktop ? windowBorderWidth + kDragToResizeAreaPadding.bottom : 0;
 
   Size getSize() {
+    final viewportOverride = _mobileViewportOverride;
+    if (isMobile && viewportOverride != null) {
+      return viewportOverride;
+    }
     final mediaData = MediaQueryData.fromView(ui.window);
     final size = mediaData.size;
     // If minimized, w or h may be negative here.
@@ -2763,6 +2771,18 @@ class CanvasModel with ChangeNotifier {
   }
 
   updateSize() => _size = getSize();
+
+  /// Mobile only. Confine the canvas to [size], or give it the whole window
+  /// again with null. Call [updateViewStyle] afterwards to refit the image.
+  void setMobileViewportOverride(Size? size) {
+    if (_mobileViewportOverride == size) return;
+    _mobileViewportOverride = size;
+    // Offsets saved for the soft keyboard belong to the old viewport.
+    _timerMobileFocusCanvasCursor?.cancel();
+    _timerMobileRestoreCanvasOffset?.cancel();
+    _offsetBeforeMobileSoftKeyboard = null;
+    _scaleBeforeMobileSoftKeyboard = null;
+  }
 
   @protected
   Future<String?> loadViewStyle() =>
@@ -3186,6 +3206,7 @@ class CanvasModel with ChangeNotifier {
     _timerMobileRestoreCanvasOffset?.cancel();
     _offsetBeforeMobileSoftKeyboard = null;
     _scaleBeforeMobileSoftKeyboard = null;
+    _mobileViewportOverride = null;
   }
 
   updateScrollPercent() {

@@ -1412,6 +1412,22 @@ class InputModel {
     );
   }
 
+  /// Scroll by a two-finger drag on an on-screen touchpad. [fingerDelta] is in
+  /// logical pixels, and the content follows the fingers, as on a trackpad.
+  void sendTouchpadScroll(Offset fingerDelta) {
+    if (!keyboardPerm || isViewOnly || isViewCamera) return;
+    final scroll = _trackpadScrollStep(_adjustTrackpadPan(fingerDelta));
+    if (scroll == Offset.zero) return;
+    final rotated = _rotateDeltaToBase(scroll);
+    bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify({
+          'type': peerPlatform == kPeerPlatformAndroid ? 'wheel' : 'trackpad',
+          'x': '${rotated.dx.round()}',
+          'y': '${rotated.dy.round()}',
+        })));
+  }
+
   Offset _adjustTrackpadPan(Offset panDelta) {
     var delta = panDelta * _trackpadSpeedInner;
     if (isMacOS && peerPlatform == kPeerPlatformWindows) {
