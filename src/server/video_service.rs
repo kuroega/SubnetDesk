@@ -1162,12 +1162,17 @@ fn run(vs: VideoService) -> ResultType<()> {
             timing.cadence.push(finished.elapsed());
             let elapsed = timing_window.elapsed();
             if elapsed >= Duration::from_secs(2) {
+                // Texture input only exists in builds with hardware texture encoding.
+                #[cfg(feature = "vram")]
+                let texture = encoder.input_texture();
+                #[cfg(not(feature = "vram"))]
+                let texture = false;
                 log::info!(
                     "video timing {} window_ms={} period_us={} texture={} capture={} no_frame={} prepare={} encode={} handoff={} cadence={}",
                     sp.name(),
                     elapsed.as_millis(),
                     spf.as_micros(),
-                    encoder.input_texture(),
+                    texture,
                     timing.captured.report_and_clear(),
                     timing.no_frame.report_and_clear(),
                     timing.prepare.report_and_clear(),
