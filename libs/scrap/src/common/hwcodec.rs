@@ -308,6 +308,43 @@ impl HwRamEncoder {
 pub struct HwRamDecoder {
     decoder: Decoder,
     pub info: CodecInfo,
+    #[cfg(target_os = "ios")]
+    keyframe_wait: KeyframeWait,
+}
+
+/// iOS invalidates VideoToolbox sessions while the app is in the background.
+/// The frames that follow depend on images the new session never decoded, so
+/// skip them until the keyframe requested for the first failure arrives.
+#[cfg(any(test, target_os = "ios"))]
+#[derive(Default)]
+struct KeyframeWait {
+    waiting: bool,
+    failures: usize,
+}
+
+#[cfg(any(test, target_os = "ios"))]
+impl KeyframeWait {
+    // Beyond this, treat the failures as the codec's own.
+    const MAX_FAILURES: usize = 3;
+
+    fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    fn skips(&self, key: bool) -> bool {
+        self.waiting && !key
+    }
+
+    fn record(&mut self, key: bool, failed: bool) {
+        if key {
+            self.waiting = false;
+        } else if failed {
+            self.failures += 1;
+            self.waiting = self.failures <= Self::MAX_FAILURES;
+        } else {
+            self.failures = 0;
+        }
+    }
 }
 
 impl HwRamDecoder {
@@ -358,15 +395,36 @@ impl HwRamDecoder {
             thread_count: codec_thread_num(16) as _,
         };
         match Decoder::new(ctx) {
-            Ok(decoder) => Ok(HwRamDecoder { decoder, info }),
+            Ok(decoder) => Ok(HwRamDecoder {
+                decoder,
+                info,
+                #[cfg(target_os = "ios")]
+                keyframe_wait: Default::default(),
+            }),
             Err(_) => {
                 HwCodecConfig::clear(false, false);
                 Err(anyhow!(format!("Failed to create decoder")))
             }
         }
     }
-    pub fn decode<'a>(&'a mut self, data: &[u8]) -> ResultType<Vec<HwRamDecoderImage<'a>>> {
-        match self.decoder.decode(data) {
+    #[cfg(target_os = "ios")]
+    pub fn waiting_for_keyframe(&self) -> bool {
+        self.keyframe_wait.waiting()
+    }
+
+    pub fn decode<'a>(
+        &'a mut self,
+        data: &[u8],
+        _key: bool,
+    ) -> ResultType<Vec<HwRamDecoderImage<'a>>> {
+        #[cfg(target_os = "ios")]
+        if self.keyframe_wait.skips(_key) {
+            return Ok(vec![]);
+        }
+        let result = self.decoder.decode(data);
+        #[cfg(target_os = "ios")]
+        self.keyframe_wait.record(_key, result.is_err());
+        match result {
             Ok(v) => Ok(v.iter().map(|f| HwRamDecoderImage { frame: f }).collect()),
             Err(e) => Err(anyhow!(e)),
         }
@@ -631,7 +689,14 @@ impl HwCodecConfig {
         }
         #[cfg(target_os = "ios")]
         {
-            HwCodecConfig::default()
+            CONFIG
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| HwCodecConfig {
+                    ram_decode: videotoolbox_decoders(),
+                    ..Default::default()
+                })
+                .clone()
         }
     }
 
@@ -676,6 +741,32 @@ impl HwCodecConfig {
         }
         crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
     }
+}
+
+/// Every device that runs iOS 15 decodes H.264 and H.265 in hardware, so only
+/// check that FFmpeg was built with VideoToolbox.
+#[cfg(target_os = "ios")]
+fn videotoolbox_decoders() -> Vec<CodecInfo> {
+    let decoders: Vec<_> = [("h264", DataFormat::H264), ("hevc", DataFormat::H265)]
+        .iter()
+        .map(|&(name, format)| CodecInfo {
+            name: name.to_owned(),
+            format,
+            hwdevice: hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
+            priority: hwcodec::ffmpeg_ram::Priority::Best as _,
+            ..Default::default()
+        })
+        .filter(|info| {
+            Decoder::new(DecodeContext {
+                name: info.name.clone(),
+                device_type: info.hwdevice,
+                thread_count: 1,
+            })
+            .is_ok()
+        })
+        .collect();
+    log::info!("VideoToolbox decoders: {decoders:?}");
+    decoders
 }
 
 pub fn check_available_hwcodec() -> String {
@@ -761,4 +852,44 @@ pub fn start_check_process() {
     ONCE.call_once(|| {
         std::thread::spawn(f);
     });
+}
+
+#[cfg(test)]
+mod keyframe_wait_tests {
+    use super::KeyframeWait;
+
+    #[test]
+    fn a_failed_frame_skips_dependent_frames_until_a_keyframe() {
+        let mut wait = KeyframeWait::default();
+        assert!(!wait.skips(false));
+        wait.record(false, true);
+        assert!(wait.waiting() && wait.skips(false) && !wait.skips(true));
+        wait.record(true, false);
+        assert!(!wait.waiting() && !wait.skips(false));
+    }
+
+    #[test]
+    fn repeated_failures_are_reported_as_codec_failures() {
+        let mut wait = KeyframeWait::default();
+        for _ in 0..KeyframeWait::MAX_FAILURES {
+            wait.record(false, true);
+            assert!(wait.waiting());
+            wait.record(true, false);
+        }
+        wait.record(false, true);
+        assert!(!wait.waiting());
+
+        // A decoded dependent frame shows that the codec works.
+        wait.record(false, false);
+        wait.record(false, true);
+        assert!(wait.waiting());
+    }
+
+    #[test]
+    fn a_failed_keyframe_counts_against_the_codec() {
+        let mut wait = KeyframeWait::default();
+        wait.record(false, true);
+        wait.record(true, true);
+        assert!(!wait.waiting());
+    }
 }

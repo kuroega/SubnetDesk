@@ -678,10 +678,17 @@ impl Decoder {
     }
 
     /// AV1 can buffer briefly in VideoToolbox or wait for a fresh software keyframe.
+    /// On iOS, H.264 and H.265 wait for a keyframe after VideoToolbox loses its session.
     pub fn awaiting_decoded_image(&self) -> bool {
+        #[cfg(all(target_os = "ios", feature = "hwcodec"))]
+        return self
+            .h264_ram
+            .iter()
+            .chain(&self.h265_ram)
+            .any(HwRamDecoder::waiting_for_keyframe);
         #[cfg(all(target_os = "macos", feature = "hwcodec"))]
         return self.await_av1_keyframe || self.av1_videotoolbox.is_some();
-        #[cfg(not(all(target_os = "macos", feature = "hwcodec")))]
+        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "hwcodec")))]
         false
     }
 
@@ -908,7 +915,7 @@ impl Decoder {
     ) -> ResultType<bool> {
         let mut ret = false;
         for h264 in frames.frames.iter() {
-            for image in decoder.decode(&h264.data)? {
+            for image in decoder.decode(&h264.data, h264.key)? {
                 // TODO: just process the last frame
                 if image.to_fmt(rgb, i420).is_ok() {
                     ret = true;
@@ -987,13 +994,10 @@ impl Decoder {
 pub fn enable_hwcodec_option() -> bool {
     use base::config::keys::OPTION_ENABLE_HWCODEC;
 
-    if !cfg!(target_os = "ios") {
-        return option2bool(
-            OPTION_ENABLE_HWCODEC,
-            &Config::get_option(OPTION_ENABLE_HWCODEC),
-        );
-    }
-    false
+    option2bool(
+        OPTION_ENABLE_HWCODEC,
+        &Config::get_option(OPTION_ENABLE_HWCODEC),
+    )
 }
 #[cfg(feature = "vram")]
 pub fn enable_vram_option(encode: bool) -> bool {
